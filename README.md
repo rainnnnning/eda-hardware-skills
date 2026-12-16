@@ -1,6 +1,6 @@
-# kicad10-hardware-skills
+# eda-hardware-skills
 
-面向 **KiCad 10 + 嵌入式硬件开发** 的 3 个高内聚实战 Agent Skills，提炼自真实四层板（12V/15A 电源通道 + 5V/5A 同步 Buck + STM32 + ESP32 RF + IMU）从踩坑到重构的工程闭环。
+面向 **KiCad 10 + 嘉立创 EDA 专业版（`lceda-pro` CLI）+ 嵌入式硬件开发** 的 4 个高内聚实战 Agent Skills，提炼自真实四层板（12V/15A 电源通道 + 5V/5A 同步 Buck + STM32 + ESP32 RF + IMU）从原理图加固、布局重构到双 EDA 零 DRC 打板下单的工程闭环。
 
 ## 技能一览
 
@@ -9,6 +9,7 @@
 | **[`hardware-schematic-hardening`](skills/hardware-schematic-hardening/SKILL.md)** | 破除“0-ERC 幻觉”：电容耐压/DC-Bias 降额、跨电源域 USB 防倒灌、外设 ESD/去 Stub、Buck 补偿核验、安全改 `.kicad_sch` 与网表闭环 | `references/circuit-hardening-matrix.md`<br>`scripts/verify_netlist.py` |
 | **[`pcb-floorplan-pdn-layout`](skills/pcb-floorplan-pdn-layout/SKILL.md)** | 改旧板 Step 0 只读尸检、3D 接插矢量与传感器防震、物理单调流布局、15A 双层并联铜皮与 Buck 紧耦合铁律、关键区锁定 + `fastroute` 分层混合布线 | `references/dcdc-pdn-mechanical.md`<br>`references/fab-jlcpcb-4layer.md` |
 | **[`kicad10-automation-gates`](skills/kicad10-automation-gates/SKILL.md)** | `.kicad_pro` 规则前置同步、KiCad 10 SWIG `pcbnew` API 避坑（`Delete` / `SetDoNotAllowZoneFills` / M3 Keepout / `--schematic-parity`）、发板前四重零容忍终验门禁与防爆上下文交接 | `references/kicad10-api-gotchas.md`<br>`scripts/audit_pcb_geometry.py`<br>`scripts/summarize_erc_drc.py` |
+| **[`lceda-pro-automation-gates`](skills/lceda-pro-automation-gates/SKILL.md)** | 嘉立创 EDA 专业版（`lceda-pro` CLI）原生 `.eprj3` 自动化、KiCad→立创原生复刻规避 `-27` 报错、器件直插/弯插形态与极性 `PIN_REMAP` 预检、批量布局后空间缓存重载清假飞线/假覆铜错、4 层规则与 BOM 反向过滤门禁 | `references/lceda-cli-gotchas.md`<br>`references/kicad-to-lceda-migration.md` |
 
 ## 通用审计脚本（纯 Python 3 标准库，零 `pcbnew` 依赖）
 
@@ -27,13 +28,14 @@ python skills/kicad10-automation-gates/scripts/audit_pcb_geometry.py board.kicad
 ## 安装方式
 
 ### Antigravity（全局生效）
-将 `skills/` 下的 3 个目录复制到全局技能目录：
+将 `skills/` 下的 4 个目录复制到全局技能目录：
 - **Windows**：`C:\Users\<username>\.gemini\config\skills\`
 - **macOS / Linux**：`~/.gemini/config/skills/`
 
 ### 项目级安装（适用于支持 `.agents/skills/` 的 Agent）
-将 `skills/` 下的 3 个目录复制到项目仓库的 `.agents/skills/` 目录下即可。
+将 `skills/` 下的 4 个目录复制到项目仓库的 `.agents/skills/` 目录下即可。
 
 ## 推荐搭配工具链
 - **KiCad 10**（`kicad-cli` + 内置 `pcbnew` Python）
+- **嘉立创 EDA 专业版桌面客户端 v4.1.70+**（内置 `lceda-pro` CLI 与本地桥接服务）
 - **[FastRoute](https://github.com/parisxmas/fastroute)**（Rust 原生 Specctra DSN/SES 路由器，用于 Tier 2 通用数字总线自动布线）
