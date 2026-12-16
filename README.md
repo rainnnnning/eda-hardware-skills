@@ -6,7 +6,7 @@
 
 | Skill | 职责范围 | 附带参考与零依赖通用脚本 |
 | :--- | :--- | :--- |
-| **[`hardware-schematic-hardening`](skills/hardware-schematic-hardening/SKILL.md)** | 破除“0-ERC 幻觉”：电容耐压/DC-Bias 降额、跨电源域 USB 防倒灌、外设 ESD/去 Stub、Buck 补偿核验、安全改 `.kicad_sch` 与网表闭环 | `references/circuit-hardening-matrix.md`<br>`scripts/verify_netlist.py` |
+| **[`hardware-schematic-hardening`](skills/hardware-schematic-hardening/SKILL.md)** | 通用原理图电气加固（EDA 无关）：破除“0-ERC/DRC 幻觉”，覆盖耐压/DC-Bias 降额、Buck 补偿、跨电源域 USB 防倒灌、MCU 启动/复位/跨压域电平兼容、外设 ESD/去 Stub、极性/直插弯插形态核验与双格式网表闭环 | `references/circuit-hardening-matrix.md`<br>`scripts/verify_netlist.py` |
 | **[`pcb-floorplan-pdn-layout`](skills/pcb-floorplan-pdn-layout/SKILL.md)** | 改旧板 Step 0 只读尸检、3D 接插矢量与传感器防震、物理单调流布局、15A 双层并联铜皮与 Buck 紧耦合铁律、关键区锁定 + `fastroute` 分层混合布线 | `references/dcdc-pdn-mechanical.md`<br>`references/fab-jlcpcb-4layer.md` |
 | **[`kicad10-automation-gates`](skills/kicad10-automation-gates/SKILL.md)** | `.kicad_pro` 规则前置同步、KiCad 10 SWIG `pcbnew` API 避坑（`Delete` / `SetDoNotAllowZoneFills` / M3 Keepout / `--schematic-parity`）、发板前四重零容忍终验门禁与防爆上下文交接 | `references/kicad10-api-gotchas.md`<br>`scripts/audit_pcb_geometry.py`<br>`scripts/summarize_erc_drc.py` |
 | **[`lceda-pro-automation-gates`](skills/lceda-pro-automation-gates/SKILL.md)** | 嘉立创 EDA 专业版（`lceda-pro` CLI）原生 `.eprj3` 自动化、KiCad→立创原生复刻规避 `-27` 报错、器件直插/弯插形态与极性 `PIN_REMAP` 预检、批量布局后空间缓存重载清假飞线/假覆铜错、4 层规则与 BOM 反向过滤门禁 | `references/lceda-cli-gotchas.md`<br>`references/kicad-to-lceda-migration.md` |
@@ -14,8 +14,9 @@
 ## 通用审计脚本（纯 Python 3 标准库，零 `pcbnew` 依赖）
 
 ```bash
-# 1. 核验原理图导出网表 (.net)：检查新增/修改器件的值、封装、LCSC/MPN 与引脚极性
-python skills/hardware-schematic-hardening/scripts/verify_netlist.py board.net --refs C1,C4,D2,R8 --show-nets
+# 1. 核验原理图导出网表（自动识别 KiCad .net 与嘉立创 JLCEDA JSON）：检查值、封装、LCSC/MPN、DNP 与引脚极性
+python skills/hardware-schematic-hardening/scripts/verify_netlist.py board.net --refs C1,C4,D2,R8 --show-nets --strict
+python skills/hardware-schematic-hardening/scripts/verify_netlist.py lceda_netlist.json --refs C1,C4,D2,R8 --show-nets --strict
 
 # 2. 聚合 KiCad 10 ERC / DRC JSON 报告（支持 --strict 门禁与 Schematic Parity 分组）
 python skills/kicad10-automation-gates/scripts/summarize_erc_drc.py erc_report.json --strict
