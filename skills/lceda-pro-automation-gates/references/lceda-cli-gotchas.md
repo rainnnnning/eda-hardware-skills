@@ -26,8 +26,8 @@ await eda.dmt_EditorControl.activateDocument(tabId);
 ## 2. 工程、库与原理图 API 避坑
 
 - **`createProject` 隐式建板**：半离线模式下 `createProject(..., 'eprj3')` 可能已自带一套 `Board1 (Schematic1 + PCB1)`。`waitForReady()` 后先查 `dmt_Board.getAllBoardsInfo()`，为空才调 `createBoard()`。
-- **半格引脚坐标与朝向**：符号引脚常在半格（如 `698.5`）且不同库的 `rotation` 定义不一。先放件，再用 `getAllPinsByPrimitiveId()` 读实时 `(x, y, rotation)`，并用该器件全部引脚的质心验证外引方向 `(dx, dy)` 是否远离本体后再拉短线。
-- **组级网络名替代额外 NetLabel**：`sch_PrimitiveWire.create([px, py, ex, ey], net)` 会直接把 `net` 设为 WIRE 组级网络名并渲染标签，避免混用 `NetFlag`/`NetLabel` 引发 `ONENETNAME` 或落点偏移。
+- **半格引脚坐标与真实拓扑连线**：符号引脚常在半格（如 `698.5`）且不同库的 `rotation` 定义不一。先按电路拓扑旋转放件，再用 `getAllPinsByPrimitiveId()` 读实时 `(x, y)`，在模块内直接用正交折线 `sch_PrimitiveWire.create([x1, y1, mx, my, x2, y2], net)` 连通相连引脚（而非对所有引脚一律拉一根 35 mil 断头短线）；仅跨模块网络标示才拉短引线并拉开标签间距防止文字重叠。
+- **组级网络名用于跨区标识**：对确需跨区互联的导线，`sch_PrimitiveWire.create([...], net)` 可直接把 `net` 设为 WIRE 组级网络名并渲染标签，避免混用 `NetFlag`/`NetLabel` 引发 `ONENETNAME` 或落点偏移；电源与地优先使用标准电源/地符号。
 - **非 BOM 器件与自定义工程库**：
   - `project` 库 UUID 不能直接用 `lib_Symbol/Footprint.openInEditor` 打开画图；无特殊需求时优先用系统库器件 + PCB 原生焊盘（`TP`：`layer=1, padType=1`；`M3 NPTH`：`layer=12, metallization=false`）。
   - 原理图放无封装裸符号即使 `addIntoPcb=false` 也会触发 `sch_Drc` `MISSFOOTPRINT`。
@@ -60,4 +60,5 @@ await eda.dmt_EditorControl.activateDocument(tabId);
 
 - `eda.pcb_ManufactureData.getBomFile(name, 'xlsx')` **省略 `filterOptions`** 时默认只导出 `Add into BOM = true` 的器件。
 - 显式传入 `{ property: 'Add into BOM', includeValue: 'yes' }` 在 4.1.x 客户端上反而会反向导出 `false` 的器件。
-- 导出可通过 `bomFile.arrayBuffer()` 转 base64 返回落盘（避免弹出 GUI 保存框），落盘后一律用 `office_read` 逐行核对总颗数与 DNP 排除。
+- 导出可通过 `bomFile.arrayBuffer()` 转 base64 返回落盘（避免弹出 GUI 保存框），落盘后一律逐行核对总颗数与 DNP 排除。
+- **CPL 同步排除 DNP 核查**：嘉立创客户端导出的贴片坐标文件（CPL）有时仍会包含 `Add into BOM = false` 的 DNP 器件；交付生产包前须比对 BOM 与 CPL 位号集合，剔除残留 DNP 行（避免 SMT 下单提示物料与坐标数量不匹配）。

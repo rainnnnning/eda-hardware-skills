@@ -20,9 +20,10 @@
    - 将每个立创系统库器件的 `lib_Symbol.getGeometry().pins` 与 KiCad `.net` 中的 `pinfunction` 逐脚核对；
    - 凡符号引脚编号相反（典型如部分 0603 LED 立创为 `1=A / 2=K`，KiCad 为 `1=K / 2=A`），显式写入 `PIN_REMAP[ref]`，同时作用于原理图连线、网表校验与 PCB 焊盘对齐求解。
 
-## 3. 100% 集合论网表等价校验
+## 3. 可读原理图复刻与 100% 集合论网表等价校验
 
-原理图 DRC 归零后，解析 `eda.sch_Netlist.getNetlist('JLCEDA')`（结构在 `components[].pinInfoMap`），按 `NET_NAME_MAP` 与 `PIN_REMAP` 将 KiCad 网表映射为期望集合 `expected_nets[net] = {(ref, lceda_pin), ...}`（排除 PCB 原生放置的 `TP*` / `H*`），与立创导出网表做集合差比对，要求 **0 缺失、0 多余** 后再转 PCB。
+1. **保留原图拓扑而非退化成断头线表**：复刻原理图时按 KiCad 原理图的功能分块、元件旋转与主连接拓扑在立创画布中直接拉通模块内导线（配合电源/地符号与框线），严禁为了省事把全部器件按矩阵摊平再用单脚 35 mil 断头线硬凑网表。
+2. **集合论等价闭环**：原理图 DRC 归零后，解析 `eda.sch_Netlist.getNetlist('JLCEDA')`（结构在 `components[].pinInfoMap`），按 `NET_NAME_MAP` 与 `PIN_REMAP` 将 KiCad 网表映射为期望集合 `expected_nets[net] = {(ref, lceda_pin), ...}`（排除 PCB 原生放置的 `TP*` / `H*`），与立创导出网表做集合差比对，要求 **0 缺失、0 多余** 后再转 PCB。
 
 ## 4. PCB 坐标变换、最小二乘封装对齐与实测自校准
 
@@ -37,4 +38,5 @@
 3. **覆铜、禁布区与过孔迁移**：
    - **禁铜区**：KiCad 4 层 Keepout 映射至立创 `layer = 12 (MULTI)`、`ruleType = [5, 6, 7, 8]`（`NO_WIRES / NO_FILLS / NO_POURS / NO_INNER_ELECTRICAL_LAYERS`），放行焊盘避免误伤 M3 NPTH 孔。
    - **覆铜优先级**：同层按 KiCad `priority` **降序**排序后赋予立创 `pourPriority = 0, 1, 2, ...`。
-   - **空间缓存重载与收尾**：全部走线、过孔、禁铜区、覆铜、丝印写入后，执行 [`lceda-cli-gotchas.md`](lceda-cli-gotchas.md) 的重载序列 + 规则同步 + `rebuildAllCopperRegions()`，针对因封装焊盘微差（`~0.01–0.05 mm`）产生的偶发单点间距违规做局部折线微调，直至 `0` DRC、`0` 飞线。
+   - **禁止使用立创自动布线**：源板若本身存在 Top/Bottom 正交方向混杂或同网焊盘错位，迁移时应先按 `pcb-floorplan-pdn-layout` 修正布局与正交分层走线，禁止直接把凌乱走线原样照搬或交给立创内置自动布线重布。
+   - **空间缓存重载与收尾**：全部走线、过孔、禁铜区、覆铜、丝印写入后，执行 [`lceda-cli-gotchas.md`](lceda-cli-gotchas.md) 的重载序列 + 规则同步 + `rebuildAllCopperRegions()`，针对因封装焊盘微差（`~0.01–0.05 mm`）产生的偶发单点间距违规做局部折线微调，直至 `0` DRC、`0` 飞线且 `audit_lceda_project.py --strict` 通过。

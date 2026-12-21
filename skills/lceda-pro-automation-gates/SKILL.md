@@ -1,6 +1,6 @@
 ---
 name: lceda-pro-automation-gates
-description: 嘉立创 EDA 专业版（lceda-pro CLI）原生工程自动化、防坑规范与零 DRC 终验门禁。用于通过 lceda-pro CLI 新建/编辑 .eprj3 原理图与多层 PCB、将 KiCad 工程原生复刻到立创 EDA 规避 -27 报错、排查空间缓存假飞线/覆铜间距/引脚反置/BOM 反向过滤，或执行立创原生 0-DRC 与全焊 BOM 终验。
+description: 嘉立创 EDA 专业版（lceda-pro CLI）原生工程自动化、防坑规范与零 DRC 终验门禁。用于通过 lceda-pro CLI 新建/编辑 .eprj3 原理图与多层 PCB、将 KiCad 工程原生复刻到立创 EDA 规避 -27 报错、规范真实拓扑原理图与人工正交布线（禁用立创自动布线）、排查空间缓存假飞线/覆铜间距/引脚反置/BOM-CPL 过滤，或执行立创原生 0-DRC 与卫生审计终验。
 ---
 
 # 嘉立创 EDA 专业版（`lceda-pro` CLI）自动化与零 DRC 门禁
@@ -29,14 +29,18 @@ description: 嘉立创 EDA 专业版（lceda-pro CLI）原生工程自动化、�
 
 若本次为 **KiCad → 立创 EDA 原生复刻分支**，进入本步前先读取 [`references/kicad-to-lceda-migration.md`](references/kicad-to-lceda-migration.md)。
 
-1. **先放件再读实测引脚坐标**：全部器件放置并设好 `designator / addIntoBom / addIntoPcb` 后，调 `sch_PrimitiveComponent.getAllPinsByPrimitiveId()` 读取精确实时坐标（保留半格小数，不四舍五入），结合引脚质心校核外引方向后用 `sch_PrimitiveWire.create([px, py, ex, ey], net)` 挂组级网络名。
+1. **按拓扑布局并真实连线（禁止全图断头线网表壳子）**：
+   - 按功能区与左→右能量/信号流合理摆放并旋转器件，放置标准电源/地符号与分块框线，确保相邻引脚及网络标签 **0 文字重叠**；
+   - 放件后调用 `sch_PrimitiveComponent.getAllPinsByPrimitiveId()` 读取精确实时引脚坐标（保留半格小数，不四舍五入），优先用正交多段 `sch_PrimitiveWire.create(...)` **直接连通模块内器件引脚**形成直观电路回路；仅跨模块长距离互联时才使用带组级网络名的短引线（严禁所有器件 `rotation=0` 横排摊开 + 全图单引脚 35 mil 断头线贴标签）。
 2. **悬空脚显式封口**：所有故意不接的引脚必须调用 `pin.setState_NoConnected(true); await pin.done()`，消除 `CHECKFLOATPIN`。
-3. **原理图门禁**：`sch_Document.save()` + `waitForAllDocsConsistent()` 后执行 `eda.sch_Drc.check(true, false, true)`，要求 **`0` 错误、`0` 警告**；导出 `eda.sch_Netlist.getNetlist('JLCEDA')` 与设计规格/源网表做集合论逐脚 100% 等价校验。
+3. **原理图门禁**：`sch_Document.save()` + `waitForAllDocsConsistent()` 后执行 `eda.sch_Drc.check(true, false, true)`（要求 **`0` 错误、`0` 警告**），导出 `eda.sch_Netlist.getNetlist('JLCEDA')` 做逐脚 100% 等价校验，并运行 `scripts/audit_lceda_project.py <project-dir> --strict` 验证无“断头线网表壳子”与标签重叠。
 
-## Step 4：原生转 PCB、精准布局布线与空间缓存重载
+## Step 4：原生转 PCB、正交布局布线与空间缓存重载
 
 1. **原生同步与层数设定**：打开并激活 PCB，执行 `eda.pcb_Document.importChanges(undefined, true)`；多层板显式调用 `eda.pcb_Layer.setTheNumberOfCopperLayers(N)`。
-2. **单位与几何复刻**：PCB 画布统一按 `mil`（`1 mm = 39.37007874 mil`）与 `+Y` 向上换算；矩形板框 `createPolygon(['R', x, y, w, h, rot, r])` 的 `(x, y)` 为**左上角**；批量 `pcb_PrimitiveComponent.modify` 后，通过 `getAllPinsByPrimitiveId()` 实测回读焊盘坐标确认对齐。
+2. **禁用立创自动布线 & 遵守正交与地平面规范**：
+   - **严禁调用嘉立创 EDA 内置自动布线功能**；布局阶段即对齐同网络焊盘到同行或同列，布线严格遵守 `pcb-floorplan-pdn-layout` 的**完整参考地平面 + Top 横向 / Bottom 纵向正交分层**规范（Buck 核心回路与大电流铜皮除外）。
+   - PCB 画布统一按 `mil`（`1 mm = 39.37007874 mil`）与 `+Y` 向上换算；矩形板框 `createPolygon(['R', x, y, w, h, rot, r])` 的 `(x, y)` 为**左上角**；批量 `pcb_PrimitiveComponent.modify` 后，通过 `getAllPinsByPrimitiveId()` 实测回读焊盘坐标确认对齐。
 3. **强制重载刷新空间/连通性缓存（关键步骤）**：
    - 批量移动器件并完成走线/过孔/禁铜区/覆铜创建后，**必须**执行 `save() → closeDocument() → openDocument() → waitForDocumentReady() → activateDocument()` 重载 PCB，消除空间索引滞后导致的假覆铜短路与 `length = 0` 假飞线。
 4. **多层规则同步与重铺铜**：
@@ -50,7 +54,8 @@ description: 嘉立创 EDA 专业版（lceda-pro CLI）原生工程自动化、�
 - [ ] **网表等价**：全部连接网络逐脚 100% 匹配目标网表，无极性反接
 - [ ] **PCB DRC**：重载后 `pcb_Drc.checkDetailed({ includeGroups: true })` 返回 **`0` 违规**（8 大项含 Clearance / Physical / Connection / Netlist 全 `0`）
 - [ ] **飞线清零**：`pcb_Document.getRatlines()` 返回 `total === 0`
-- [ ] **BOM 实盘复核**：调用 `eda.pcb_ManufactureData.getBomFile(name, 'xlsx')`（**不传 `filterOptions`**），落盘后必须用 `office_read` 逐行核对总颗数、LCSC 编号、封装与 DNP 排除是否准确
+- [ ] **原理图与 PCB 工程卫生审计**：运行 `python <skill-dir>/scripts/audit_lceda_project.py <eprj3-project-dir> --strict`，确认非“全图断头线网表壳子”、无密集标签重叠、参考地层 `0` 走线、Top 横 / Bottom 纵正交合规
+- [ ] **BOM / CPL 实盘复核**：调用 `eda.pcb_ManufactureData.getBomFile(name, 'xlsx')`（**不传 `filterOptions`**），落盘后逐行核对总颗数、LCSC 编号、封装与 DNP 排除，并确认 **CPL 坐标文件与 BOM 一致（已同步剔除 DNP 器件）**
 
 ### 按板配置的嘉立创打样 / SMT 核查清单（目标板厂为嘉立创时勾选）
 - [ ] **免 `-27` 核验**：工程全程原生新建，未导入第三方 `.kicad_sch` / `.kicad_pcb`
