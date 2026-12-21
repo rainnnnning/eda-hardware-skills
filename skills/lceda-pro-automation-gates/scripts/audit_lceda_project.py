@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JLCEDA Pro (.eprj3 folder) offline schematic readability & PCB orthogonal routing auditor.
+"""JLCEDA Pro (.eprj3 folder) offline schematic readability & PCB geometry/orthogonal auditor.
 
 Pure Python 3 stdlib (zero external dependencies) — inspects sch/**/*.esch2 and pcb/**/*.epcb2.
 
@@ -11,11 +11,14 @@ Checks:
   2. PCB (.epcb2):
      - Reference GND inner layer tracks (must be 0 on Layer 15 by default)
      - Orthogonal routing directions (default: Layer 1 Top = H, Layer 2 Bottom = V)
+     - 90-degree corners & acute acid-trap corners (< 88 deg)
      - Micro-stub tracks (< 0.15 mm) and non-45/90 odd angles
+     - Visible designator silkscreen layer (must be L3/L4) & min silkscreen height
+     - Via specs summary, critical-net explicit audit, top-N longest routed nets, copper pours
 
 Usage:
     python audit_lceda_project.py path/to/eprj3_project_dir
-    python audit_lceda_project.py path/to/eprj3_project_dir --ortho-exclude BUCK_SW,BUCK_BOOT,GND,+12V,+5V --strict
+    python audit_lceda_project.py path/to/eprj3_project_dir --critical-nets BUCK_SW,BUCK_FB --ortho-exclude BUCK_SW,BUCK_BOOT,GND,+12V,+5V --strict
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import sys
 from pathlib import Path
 
 MIL_TO_MM = 1.0 / 39.37007874
+SILK_LAYER_IDS = {3, 4}  # 3 = Top Silkscreen, 4 = Bottom Silkscreen
 
 
 def parse_lceda_file(path: Path) -> list[dict]:
@@ -193,7 +197,10 @@ def audit_pcb(
     bot_dir: str,
     ortho_min_mm: float,
     tiny_mm: float,
+    min_silk_mm: float,
     ortho_exempt: set[str],
+    critical_nets: list[str],
+    top_nets: int,
 ) -> list[str]:
     docs = parse_lceda_file(epcb_path)
     pcb = next((d for d in docs if d["head"].get("docType") == "PCB"), None)
@@ -204,52 +211,155 @@ def audit_pcb(
     layer_axis: dict[int, dict[str, float]] = collections.defaultdict(lambda: {"H": 0.0, "V": 0.0, "D": 0.0})
     layer_cnt = collections.Counter()
     gnd_tracks = collections.Counter()
+    by_net: dict[str, list[tuple[int, float, float, float, float, float, float]]] = collections.defaultdict(list)
+
     tiny: list[tuple[str, int, float]] = []
     odd_angles: list[tuple[str, int, float, float]] = []
     ortho_viol: list[tuple[str, int, str, float]] = []
 
-    for h, p in pcb["records"]:
-        if h.get("type") != "LINE" or "startX" not in p:
-            continue
-        lay = int(p.get("layerId", 0))
-        net = str(p.get("netName", ""))
-        dx = (float(p["endX"]) - float(p["startX"])) * MIL_TO_MM
-        dy = (float(p["endY"]) - float(p["startY"])) * MIL_TO_MM
-        L = math.hypot(dx, dy)
-        if L < 1e-4:
-            continue
-        layer_cnt[lay] += 1
-        if lay in gnd_layer_ids:
-            gnd_tracks[lay] += 1
-        ang = abs(math.degrees(math.atan2(dy, dx))) % 180.0
-        if ang < 1.0 or abs(ang - 180.0) < 1.0:
-            axis = "H"
-        elif abs(ang - 90.0) < 1.0:
-            axis = "V"
-        else:
-            axis = "D"
-        layer_axis[lay][axis] += L
-        if L < tiny_mm:
-            tiny.append((net, lay, round(L, 3)))
-        if L > 0.05 and not any(abs(ang - t) < 1.0 for t in (0.0, 45.0, 90.0, 135.0, 180.0)):
-            odd_angles.append((net, lay, round(ang, 1), round(L, 2)))
-        if lay in pref_dir and axis in ("H", "V") and axis != pref_dir[lay]:
-            if L > ortho_min_mm and net not in ortho_exempt:
-                ortho_viol.append((net, lay, axis, round(L, 2)))
+    comp_cnt = 0
+    vias_by_net = collections.Counter()
+    via_specs = collections.Counter()
+    pours: list[tuple[int, str, str]] = []
+    ref_layers = collections.Counter()
+    ref_non_silk: list[tuple[str, int]] = []
+    ref_hidden = 0
+    small_silk: list[tuple[str, int, float]] = []
 
+    for h, p in pcb["records"]:
+        t = h.get("type")
+        if t == "COMPONENT" and p:
+            comp_cnt += 1
+        elif t == "LINE" and p and "startX" in p:
+            lay = int(p.get("layerId", 0))
+            net = str(p.get("netName", ""))
+            x1 = float(p["startX"]) * MIL_TO_MM
+            y1 = float(p["startY"]) * MIL_TO_MM
+            x2 = float(p["endX"]) * MIL_TO_MM
+            y2 = float(p["endY"]) * MIL_TO_MM
+            w_mm = round(float(p.get("width", 0.0)) * MIL_TO_MM, 2)
+            dx, dy = x2 - x1, y2 - y1
+            L = math.hypot(dx, dy)
+            if L < 1e-4:
+                continue
+            layer_cnt[lay] += 1
+            by_net[net].append((lay, w_mm, L, x1, y1, x2, y2))
+            if lay in gnd_layer_ids:
+                gnd_tracks[lay] += 1
+            ang = abs(math.degrees(math.atan2(dy, dx))) % 180.0
+            if ang < 1.0 or abs(ang - 180.0) < 1.0:
+                axis = "H"
+            elif abs(ang - 90.0) < 1.0:
+                axis = "V"
+            else:
+                axis = "D"
+            layer_axis[lay][axis] += L
+            if L < tiny_mm:
+                tiny.append((net, lay, round(L, 3)))
+            if L > 0.05 and not any(abs(ang - tgt) < 1.0 for tgt in (0.0, 45.0, 90.0, 135.0, 180.0)):
+                odd_angles.append((net, lay, round(ang, 1), round(L, 2)))
+            if lay in pref_dir and axis in ("H", "V") and axis != pref_dir[lay]:
+                if L > ortho_min_mm and net not in ortho_exempt:
+                    ortho_viol.append((net, lay, axis, round(L, 2)))
+        elif t == "VIA" and p and p.get("holeDiameter"):
+            vnet = str(p.get("netName", ""))
+            vias_by_net[vnet] += 1
+            vd = round(float(p.get("viaDiameter", 0.0)) * MIL_TO_MM, 2)
+            hd = round(float(p.get("holeDiameter", 0.0)) * MIL_TO_MM, 2)
+            via_specs[(vd, hd)] += 1
+        elif t == "POUR" and p:
+            pours.append((int(p.get("layerId", 0)), str(p.get("netName", "")), str(p.get("name", ""))))
+        elif t == "ATTR" and p and p.get("key") == "Designator":
+            lay = int(p.get("layerId", 0))
+            val = str(p.get("value", ""))
+            vis = bool(p.get("valueVisible"))
+            ref_layers[lay] += 1
+            if not vis:
+                ref_hidden += 1
+            elif lay not in SILK_LAYER_IDS:
+                ref_non_silk.append((val, lay))
+            fs_mm = round(float(p.get("fontSize", 0.0)) * MIL_TO_MM, 2)
+            if vis and fs_mm > 0 and fs_mm + 1e-3 < min_silk_mm:
+                small_silk.append((val, lay, fs_mm))
+        elif t == "STRING" and p:
+            lay = int(p.get("layerId", 0))
+            if lay in SILK_LAYER_IDS:
+                fs_mm = round(float(p.get("fontSize", 0.0)) * MIL_TO_MM, 2)
+                if fs_mm > 0 and fs_mm + 1e-3 < min_silk_mm:
+                    small_silk.append((str(p.get("text", "")), lay, fs_mm))
+
+    # 90-degree & acute (<88 deg) corner detection across connected segments of the same net & layer
+    c90: list[tuple[str, int, float, float]] = []
+    cacute: list[tuple[str, int, float, float, float]] = []
+    for nn, slist in by_net.items():
+        pts: dict[tuple[int, float, float], list[tuple[float, float]]] = collections.defaultdict(list)
+        for lay, _w, L, x1, y1, x2, y2 in slist:
+            if L < 1e-4:
+                continue
+            pts[(lay, round(x1, 2), round(y1, 2))].append((x2 - x1, y2 - y1))
+            pts[(lay, round(x2, 2), round(y2, 2))].append((x1 - x2, y1 - y2))
+        for (lay, px, py), vecs in pts.items():
+            if len(vecs) == 2:
+                v1, v2 = vecs
+                denom = math.hypot(*v1) * math.hypot(*v2)
+                if denom < 1e-9:
+                    continue
+                d = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / denom))
+                ang = math.degrees(math.acos(d))
+                if abs(ang - 90.0) < 2.0:
+                    c90.append((nn, lay, round(px, 1), round(py, 1)))
+                elif ang < 88.0:
+                    cacute.append((nn, lay, round(ang, 1), round(px, 1), round(py, 1)))
+
+    total_segs = sum(layer_cnt.values())
+    total_vias = sum(vias_by_net.values())
     print(f"\n=== JLCEDA PCB AUDIT: {epcb_path.name} ===")
-    print(f"Tracks by layerId: {dict(layer_cnt)}")
+    print(f"Components: {comp_cnt} | Tracks: {total_segs} | Vias: {total_vias} | Pours: {len(pours)}")
+    print(f"Tracks by layerId: {dict(sorted(layer_cnt.items()))}")
     for lay in sorted(layer_axis):
         al = layer_axis[lay]
         print(f"  Layer {lay:2d}: H={al['H']:.1f}mm | V={al['V']:.1f}mm | 45deg={al['D']:.1f}mm")
+    print(f"Designator layers: {dict(sorted(ref_layers.items()))} (hidden={ref_hidden})")
+    print(f"Via specs (dia, drill mm): {dict(sorted(via_specs.items()))}")
     print(
         f"Hygiene: tiny(<{tiny_mm}mm)={len(tiny)} | odd-angle={len(odd_angles)} | "
+        f"90-deg={len(c90)} | acute(<88deg)={len(cacute)} | "
+        f"ref-non-silk={len(ref_non_silk)} | small-silk(<{min_silk_mm}mm)={len(small_silk)} | "
         f"tracks-on-GND-layer={sum(gnd_tracks.values())} | "
         f"ortho-viol(>{ortho_min_mm}mm, L1={top_dir}/L2={bot_dir})={len(ortho_viol)}"
     )
+    if c90:
+        print(f"  90-deg corner sample: {c90[:8]}")
+    if cacute:
+        print(f"  Acute acid-trap sample: {cacute[:8]}")
+    if ref_non_silk:
+        print(f"  Designators not on Silkscreen: {ref_non_silk[:8]}")
+    if small_silk:
+        print(f"  Small silkscreen (<{min_silk_mm}mm) sample: {small_silk[:8]}")
     if ortho_viol:
         for net, lay, axis, length in sorted(ortho_viol, key=lambda x: -x[3])[:10]:
             print(f"  ORTHO VIOL: net={net!r} layer={lay} dir={axis} len={length}mm")
+
+    if critical_nets:
+        print("\n--- Critical Nets ---")
+        for cn in critical_nets:
+            slist = by_net.get(cn, [])
+            tot_l = sum(x[2] for x in slist)
+            lays = sorted(set(x[0] for x in slist))
+            ws = sorted(set(x[1] for x in slist))
+            print(f"  {cn:24s}: len={tot_l:6.1f}mm segs={len(slist):3d} vias={vias_by_net.get(cn,0):2d} widths={ws} layers={lays}")
+
+    if top_nets > 0:
+        net_stats = []
+        for nn, slist in by_net.items():
+            tot_l = sum(x[2] for x in slist)
+            lays = sorted(set(x[0] for x in slist))
+            ws = sorted(set(x[1] for x in slist))
+            net_stats.append((tot_l, nn, len(slist), vias_by_net.get(nn, 0), ws, lays))
+        net_stats.sort(reverse=True)
+        print(f"\n--- Top {min(top_nets, len(net_stats))} Longest Routed Nets ---")
+        for tot_l, nn, sc, vc, ws, lays in net_stats[:top_nets]:
+            print(f"  {nn:24s}: len={tot_l:6.1f}mm segs={sc:3d} vias={vc:2d} widths={ws} layers={lays}")
 
     issues: list[str] = []
     if gnd_tracks:
@@ -258,6 +368,14 @@ def audit_pcb(
         issues.append(f"PCB {epcb_path.name}: {len(tiny)} micro-stub tracks (<{tiny_mm}mm)")
     if odd_angles:
         issues.append(f"PCB {epcb_path.name}: {len(odd_angles)} non-45/90 odd-angle tracks")
+    if c90:
+        issues.append(f"PCB {epcb_path.name}: {len(c90)} 90-degree corners")
+    if cacute:
+        issues.append(f"PCB {epcb_path.name}: {len(cacute)} acute acid-trap corners (<88 deg)")
+    if ref_non_silk:
+        issues.append(f"PCB {epcb_path.name}: {len(ref_non_silk)} visible designators not on silkscreen")
+    if small_silk:
+        issues.append(f"PCB {epcb_path.name}: {len(small_silk)} silkscreen texts below {min_silk_mm}mm")
     if ortho_viol:
         issues.append(
             f"PCB {epcb_path.name}: {len(ortho_viol)} orthogonal routing violations "
@@ -267,14 +385,17 @@ def audit_pcb(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Audit JLCEDA Pro (.eprj3 folder) schematic readability & PCB orthogonal routing.")
+    ap = argparse.ArgumentParser(description="Audit JLCEDA Pro (.eprj3 folder) schematic readability & PCB geometry/orthogonal routing.")
     ap.add_argument("project_dir", type=Path, help="Path to JLCEDA Pro project folder containing sch/ and pcb/")
     ap.add_argument("--gnd-layer-ids", default="15", help="Comma-separated inner GND layer IDs (default: 15 = Inner1)")
     ap.add_argument("--top-dir", choices=("H", "V"), default="H", help="Preferred routing axis on Layer 1 Top (default: H)")
     ap.add_argument("--bot-dir", choices=("H", "V"), default="V", help="Preferred routing axis on Layer 2 Bottom (default: V)")
     ap.add_argument("--ortho-min-mm", type=float, default=3.0, help="Threshold (mm) for flagging cross-axis runs")
     ap.add_argument("--ortho-exclude", default="", help="Comma-separated exempt net names (e.g. Buck SW/power)")
+    ap.add_argument("--critical-nets", default="", help="Comma-separated critical net names to audit explicitly")
+    ap.add_argument("--top-nets", type=int, default=12, help="Show top N longest routed nets (0 to hide)")
     ap.add_argument("--tiny-mm", type=float, default=0.15, help="Threshold (mm) for micro-stub tracks")
+    ap.add_argument("--min-silk-mm", type=float, default=0.75, help="Min silkscreen font height (mm)")
     ap.add_argument("--label-min-dist", type=float, default=20.0, help="Min spacing (mil) between visible schematic net labels")
     ap.add_argument("--max-stub-ratio", type=float, default=0.75, help="Max allowed ratio of 1-pin stub wires in schematic")
     ap.add_argument("--strict", action="store_true", help="Exit with code 1 if any schematic or PCB issue is found")
@@ -292,13 +413,25 @@ def main() -> int:
 
     gnd_ids = {int(x.strip()) for x in args.gnd_layer_ids.split(",") if x.strip()}
     exempt = {x.strip() for x in args.ortho_exclude.split(",") if x.strip()}
+    crit = [x.strip() for x in args.critical_nets.split(",") if x.strip()]
 
     all_issues: list[str] = []
     for ef in esch_files:
         all_issues.extend(audit_schematic(ef, args.label_min_dist, args.max_stub_ratio))
     for pf in epcb_files:
         all_issues.extend(
-            audit_pcb(pf, gnd_ids, args.top_dir, args.bot_dir, args.ortho_min_mm, args.tiny_mm, exempt)
+            audit_pcb(
+                pf,
+                gnd_ids,
+                args.top_dir,
+                args.bot_dir,
+                args.ortho_min_mm,
+                args.tiny_mm,
+                args.min_silk_mm,
+                exempt,
+                crit,
+                args.top_nets,
+            )
         )
 
     print("\n=== SUMMARY ===")
@@ -306,7 +439,7 @@ def main() -> int:
         for msg in all_issues:
             print(f"  FAIL: {msg}")
         return 1 if args.strict else 0
-    print("  PASS: 0 schematic readability / PCB orthogonal / GND-plane issues.")
+    print("  PASS: 0 schematic readability / PCB geometry / orthogonal / GND-plane issues.")
     return 0
 
 
