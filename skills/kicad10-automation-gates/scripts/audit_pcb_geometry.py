@@ -5,7 +5,7 @@ Pure Python stdlib (zero pcbnew dependency) — works in any Python 3 environmen
 
 Usage:
     python audit_pcb_geometry.py path/to/board.kicad_pcb
-    python audit_pcb_geometry.py path/to/board.kicad_pcb --gnd-layers In1.Cu,GND --critical-nets /BUCK_SW,/BUCK_FB --strict
+    python audit_pcb_geometry.py path/to/board.kicad_pcb --gnd-layers In1.Cu,GND --critical-nets /BUCK_SW,/BUCK_FB --ortho-check --strict
 """
 
 from __future__ import annotations
@@ -84,6 +84,11 @@ def main() -> int:
     ap.add_argument("--critical-nets", default="", help="Comma-separated critical net names to audit explicitly")
     ap.add_argument("--tiny-mm", type=float, default=0.15, help="Threshold (mm) below which a segment is flagged as a micro-stub")
     ap.add_argument("--top-nets", type=int, default=15, help="Show top N longest nets")
+    ap.add_argument("--ortho-check", action="store_true", help="Enforce orthogonal routing directions (default: F.Cu=H, B.Cu=V)")
+    ap.add_argument("--top-dir", choices=("H", "V"), default="H", help="Preferred main routing axis on F.Cu (default: H)")
+    ap.add_argument("--bot-dir", choices=("H", "V"), default="V", help="Preferred main routing axis on B.Cu (default: V)")
+    ap.add_argument("--ortho-min-mm", type=float, default=3.0, help="Flag cross-axis segments longer than this threshold (mm)")
+    ap.add_argument("--ortho-exclude", default="", help="Comma-separated net names exempt from orthogonal check (e.g. Buck SW/power)")
     ap.add_argument("--strict", action="store_true", help="Exit with code 1 if any hygiene/geometry/silkscreen violations are found")
     args = ap.parse_args()
 
@@ -153,14 +158,28 @@ def main() -> int:
     # Segment geometry analysis
     by_layer: collections.Counter[str] = collections.Counter()
     by_net: dict[str, list[tuple[str, float, float, float, float, float, float]]] = collections.defaultdict(list)
+    layer_axis_len: dict[str, dict[str, float]] = collections.defaultdict(lambda: {"H": 0.0, "V": 0.0, "D": 0.0})
     tiny: list[tuple[str, str, float, float, float]] = []
     non45: list[tuple[str, str, float, float, float, float]] = []
+    ortho_exempt = {x.strip() for x in args.ortho_exclude.split(",") if x.strip()}
+    ortho_viol: list[tuple[str, str, str, float, float, float]] = []
+    pref_dir = {"F.Cu": args.top_dir, "B.Cu": args.bot_dir}
 
     for x1, y1, x2, y2, w, lay, nn in segs:
         L = math.hypot(x2 - x1, y2 - y1)
         ang = round((math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0), 1)
         by_layer[lay] += 1
         by_net[nn].append((lay, w, L, x1, y1, x2, y2))
+        if abs(ang) < 1.0 or abs(ang - 180.0) < 1.0:
+            axis = "H"
+        elif abs(ang - 90.0) < 1.0:
+            axis = "V"
+        else:
+            axis = "D"
+        layer_axis_len[lay][axis] += L
+        if args.ortho_check and lay in pref_dir and axis in ("H", "V") and axis != pref_dir[lay]:
+            if L > args.ortho_min_mm and nn not in ortho_exempt:
+                ortho_viol.append((nn, lay, axis, round(L, 2), round(x1, 1), round(y1, 1)))
         if L < args.tiny_mm:
             tiny.append((nn, lay, round(L, 3), round(x1, 1), round(y1, 1)))
         if L > 0.05 and not any(abs(ang - t) < 0.8 for t in (0.0, 45.0, 90.0, 135.0, 180.0)):
@@ -196,16 +215,24 @@ def main() -> int:
     print(f"=== PCB GEOMETRY & HYGIENE AUDIT: {args.pcb.name} ===")
     print(f"Footprints: {len(fps)} | Segments: {len(segs)} | Vias: {len(vias)} | Zones: {len(zones)}")
     print(f"Segments by layer: {dict(by_layer)}")
+    for lay in sorted(layer_axis_len):
+        al = layer_axis_len[lay]
+        print(f"  Axis lengths [{lay}]: H={al['H']:.1f}mm | V={al['V']:.1f}mm | 45deg={al['D']:.1f}mm")
     print(f"Reference layers: {dict(ref_layers)} (hidden={ref_hidden})")
     print(f"Via specs (size, drill mm): {dict(sorted(v_specs.items()))}")
+    ortho_summary = f" | ortho-viol(>{args.ortho_min_mm}mm)={len(ortho_viol)}" if args.ortho_check else ""
     print(
         f"Hygiene: tiny(<{args.tiny_mm}mm)={len(tiny)} | non-45/90={len(non45)} "
         f"| 90-deg={len(c90)} | acute(<88deg)={len(cacute)} "
-        f"| ref-on-Fab={len(ref_on_fab)} | tracks-on-GND-plane={sum(gnd_plane_tracks.values())}"
+        f"| ref-on-Fab={len(ref_on_fab)} | tracks-on-GND-plane={sum(gnd_plane_tracks.values())}{ortho_summary}"
     )
 
     if gnd_plane_tracks:
         print(f"  FAIL: tracks found on reference GND plane(s): {gnd_plane_tracks}")
+    if ortho_viol:
+        print(f"  FAIL: {len(ortho_viol)} orthogonal direction violations (expected F.Cu={args.top_dir}, B.Cu={args.bot_dir}):")
+        for ov in sorted(ortho_viol, key=lambda x: -x[3])[:12]:
+            print(f"    net={ov[0]!r} layer={ov[1]} dir={ov[2]} len={ov[3]}mm at ({ov[4]}, {ov[5]})")
     if ref_on_fab:
         print(f"  WARN/FAIL: {len(ref_on_fab)} Reference designators on Fab layer (sample: {ref_on_fab[:10]})")
     if non45:
@@ -251,7 +278,7 @@ def main() -> int:
             f"clr={zc.group(1) if zc else '-':5s} layers={zl.group(1).strip() if zl else '-'}"
         )
 
-    has_issues = bool(tiny or non45 or c90 or cacute or ref_on_fab or gnd_plane_tracks)
+    has_issues = bool(tiny or non45 or c90 or cacute or ref_on_fab or gnd_plane_tracks or ortho_viol)
     return 1 if (args.strict and has_issues) else 0
 
 

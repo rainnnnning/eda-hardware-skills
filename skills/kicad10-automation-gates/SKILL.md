@@ -34,11 +34,11 @@ description: KiCad 10 脚本化避坑、规则前置同步与发板前零容忍�
    python <skill-dir>/scripts/summarize_erc_drc.py erc_report.json --strict
    python <skill-dir>/scripts/summarize_erc_drc.py drc_report.json --strict
    ```
-2. **物理几何与丝印审计**（纯 Python，不依赖 `pcbnew`）：
+2. **物理几何、正交分层与丝印审计**（纯 Python，不依赖 `pcbnew`）：
    ```bash
-   python <skill-dir>/scripts/audit_pcb_geometry.py <board.kicad_pcb> --gnd-layers In1.Cu,GND --strict
+   python <skill-dir>/scripts/audit_pcb_geometry.py <board.kicad_pcb> --gnd-layers In1.Cu,GND --ortho-check --strict
    ```
-   核查 `0` 处 90° 拐角、`0` 处锐角酸阱、`0` 段 `<0.15 mm` 毛刺、`0` 处非 45° 怪角、`0` 条内层参考地走线、`0` 个位号误落 `F.Fab`。
+   核查 `0` 处 90° 拐角、`0` 处锐角酸阱、`0` 段 `<0.15 mm` 毛刺、`0` 处非 45° 怪角、`0` 条内层参考地走线、`0` 个位号误落 `F.Fab`，以及 Top 横向 / Bottom 纵向正交分层合规（可用 `--ortho-exclude` 放行 Buck 核心功率回路与大电流电源网络）。
 3. **2D 分层与 3D 多视角闭环审图**：
    - 使用 `kicad-cli pcb render` 生成 `top` / `bottom` / `iso` 三视角 3D 图，并用 `kicad-cli pcb export svg` 生成分层图。
    - 逐张视觉检查：所有接插件开口向外可插拔、丝印极性/逐针标注清晰无遮挡、无器件机械碰撞、散热与去耦布局紧凑。
@@ -47,7 +47,7 @@ description: KiCad 10 脚本化避坑、规则前置同步与发板前零容忍�
 ## 完成判据与交接
 
 - [ ] `summarize_erc_drc.py`：`0` ERC、`0` DRC 错误、`0` 未连线、`0` Schematic Parity 差异
-- [ ] `audit_pcb_geometry.py --strict`：`0` 几何/参考地/丝印层违规
+- [ ] `audit_pcb_geometry.py --ortho-check --strict`：`0` 几何/参考地/丝印层/正交分层违规
 - [ ] Top / Bottom / Iso 3D 渲染与 2D 分层图视觉核验通过
 - [ ] BOM 与 README 已同步更新至当前版本
 
