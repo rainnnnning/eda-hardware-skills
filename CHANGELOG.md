@@ -3,6 +3,13 @@
 All notable changes to `eda-hardware-skills` are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- **立创 EDA 四重零容忍门禁与离线几何审计全面对标 KiCad**（保留 `kicad10-automation-gates` 双轨并行）：
+  - `skills/lceda-pro-automation-gates/SKILL.md` 吸收整合 `kicad10-automation-gates` 的通用高价值方法论：布线/铺铜前**规则前置同步**（过孔内/外径、铜皮间距 $\ge$ 最高电压网络类、阻焊桥与丝印字高下限）、**安装孔 Keepout 放行焊盘红线**、**四重零容忍终验门禁**（原理图 DRC/网表/可读性 + PCB 0-DRC/0 飞线 + 离线物理几何/正交/丝印全清零 + 3D/BOM/CPL/README 实盘同步）以及**长任务防爆上下文交接机制**。
+  - `skills/lceda-pro-automation-gates/scripts/audit_lceda_project.py` 移植整合原 `audit_pcb_geometry.py` 全部几何卫生检查：新增 **90° 拐角检测**、**锐角酸阱（`<88°`）检测**、**过孔规格汇总**、**位号丝印层与最小字高核查（`--min-silk-mm`）**、**关键网络明细审计（`--critical-nets`）** 与 **Top N 最长走线统计（`--top-nets`）**。
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
